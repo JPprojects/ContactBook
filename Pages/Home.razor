@@ -1,0 +1,246 @@
+@page "/"
+@inject ContactService ContactService
+@inject IJSRuntime JS
+
+<PageTitle>Contact Book</PageTitle>
+
+@if (!_loaded)
+{
+    <div class="loading-state">Loading contacts…</div>
+}
+else
+{
+    <div class="page">
+        <header class="hero">
+            <div>
+                <h1>Contact Book</h1>
+                <p class="subtitle">
+                    @_contacts.Count contact@(_contacts.Count == 1 ? "" : "s")
+                </p>
+            </div>
+            <div class="hero-actions">
+                <button class="btn btn-primary" @onclick="AddNewContact">+ New contact</button>
+                <button class="btn btn-ghost" @onclick="ExportJson">⬇ Export JSON</button>
+            </div>
+        </header>
+
+        <div class="toolbar">
+            <input class="search" placeholder="Search by name, email or street…"
+                   value="@SearchTerm" @oninput="OnSearchChanged" />
+            <select class="sort" @bind="SortBy">
+                <option value="name">Sort: Name</option>
+                <option value="age">Sort: Age</option>
+                <option value="street">Sort: Street</option>
+            </select>
+        </div>
+
+        @if (_toastMessage is not null)
+        {
+            <div class="toast">@_toastMessage</div>
+        }
+
+        <div class="grid">
+            @foreach (var contact in FilteredContacts)
+            {
+                <div class="card @(_editingId == contact.Id ? "editing" : "")" @key="contact.Id">
+                    @if (_editingId == contact.Id && _draft is not null)
+                    {
+                        <EditForm Model="_draft" OnValidSubmit="() => SaveContact(contact)">
+                            <DataAnnotationsValidator />
+                            <div class="avatar" style="background:@ColorFor(_draft.Name)">@Initials(_draft.Name)</div>
+
+                            <label class="field-label">Name</label>
+                            <InputText class="field" @bind-Value="_draft.Name" />
+                            <ValidationMessage For="() => _draft.Name" class="err" />
+
+                            <label class="field-label">Street</label>
+                            <InputText class="field" @bind-Value="_draft.Street" />
+                            <ValidationMessage For="() => _draft.Street" class="err" />
+
+                            <label class="field-label">Email</label>
+                            <InputText class="field" @bind-Value="_draft.Email" />
+                            <ValidationMessage For="() => _draft.Email" class="err" />
+
+                            <label class="field-label">Phone</label>
+                            <InputText class="field" @bind-Value="_draft.Phone" />
+                            <ValidationMessage For="() => _draft.Phone" class="err" />
+
+                            <label class="field-label">Age</label>
+                            <InputNumber class="field" @bind-Value="_draft.Age" />
+                            <ValidationMessage For="() => _draft.Age" class="err" />
+
+                            <div class="card-actions">
+                                <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                                <button type="button" class="btn btn-ghost btn-sm" @onclick="CancelEdit">Cancel</button>
+                            </div>
+                        </EditForm>
+                    }
+                    else
+                    {
+                        <div class="avatar" style="background:@ColorFor(contact.Name)">@Initials(contact.Name)</div>
+                        <h3>@contact.Name</h3>
+                        <p class="meta">@contact.Street</p>
+                        <p class="meta">@contact.Email</p>
+                        <p class="meta">@contact.Phone</p>
+                        <p class="meta">@contact.Age years old</p>
+                        <div class="card-actions">
+                            <button class="btn btn-outline btn-sm" @onclick="() => StartEdit(contact)">Edit</button>
+                            <button class="btn btn-danger btn-sm" @onclick="() => DeleteContact(contact)">Delete</button>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+
+        @if (!FilteredContacts.Any())
+        {
+            <p class="empty">No contacts match "@SearchTerm"</p>
+        }
+    </div>
+}
+
+@code {
+    private bool _loaded;
+    private List<Contact> _contacts = new();
+    private string? _editingId;
+    private Contact? _draft;
+    private string? _toastMessage;
+    private System.Timers.Timer? _toastTimer;
+
+    private string SearchTerm { get; set; } = string.Empty;
+    private string SortBy { get; set; } = "name";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _contacts = await ContactService.GetContactsAsync();
+        _loaded = true;
+    }
+
+    private IEnumerable<Contact> FilteredContacts
+    {
+        get
+        {
+            var query = _contacts.AsEnumerable();
+
+            if (!string.IsNullOrWhiteSpace(SearchTerm))
+            {
+                var term = SearchTerm.Trim();
+                query = query.Where(c =>
+                    c.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    c.Email.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    c.Street.Contains(term, StringComparison.OrdinalIgnoreCase));
+            }
+
+            query = SortBy switch
+            {
+                "age" => query.OrderBy(c => c.Age),
+                "street" => query.OrderBy(c => c.Street),
+                _ => query.OrderBy(c => c.Name)
+            };
+
+            return query;
+        }
+    }
+
+    private double AverageAge => _contacts.Count == 0 ? 0 : Math.Round(_contacts.Average(c => c.Age), 1);
+
+    private void OnSearchChanged(ChangeEventArgs e)
+    {
+        SearchTerm = e.Value?.ToString() ?? string.Empty;
+    }
+
+    private void StartEdit(Contact contact)
+    {
+        _editingId = contact.Id;
+        _draft = contact.Clone();
+    }
+
+    private void CancelEdit()
+    {
+        // A brand-new, still-empty contact gets discarded entirely on cancel
+        // rather than left behind as a blank card.
+        if (_draft is not null && _contacts.FirstOrDefault(c => c.Id == _draft.Id) is { } c
+            && string.IsNullOrWhiteSpace(c.Email) && c.Name == "New contact")
+        {
+            _contacts.Remove(c);
+        }
+
+        _editingId = null;
+        _draft = null;
+    }
+
+    private void SaveContact(Contact original)
+    {
+        if (_draft is null) return;
+
+        original.Name = _draft.Name;
+        original.Street = _draft.Street;
+        original.Email = _draft.Email;
+        original.Phone = _draft.Phone;
+        original.Age = _draft.Age;
+
+        _editingId = null;
+        _draft = null;
+        ShowToast($"Saved {original.Name} ✅");
+    }
+
+    private void DeleteContact(Contact contact)
+    {
+        _contacts.Remove(contact);
+        ShowToast($"Removed {contact.Name} 🗑️");
+    }
+
+    private void AddNewContact()
+    {
+        var newContact = new Contact { Name = "New contact", Street = "", Email = "", Phone = "", Age = 18 };
+        _contacts.Insert(0, newContact);
+        StartEdit(newContact);
+    }
+
+    private async Task ExportJson()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            _contacts,
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
+        await JS.InvokeVoidAsync("contactsEditor.downloadJson", "contacts.json", json);
+        ShowToast("Exported contacts.json ⬇");
+    }
+
+    private void ShowToast(string message)
+    {
+        _toastMessage = message;
+        StateHasChanged();
+
+        _toastTimer?.Stop();
+        _toastTimer = new System.Timers.Timer(2500) { AutoReset = false };
+        _toastTimer.Elapsed += (_, _) =>
+        {
+            _toastMessage = null;
+            InvokeAsync(StateHasChanged);
+        };
+        _toastTimer.Start();
+    }
+
+    private static string Initials(string name)
+    {
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length switch
+        {
+            0 => "?",
+            1 => parts[0][..1].ToUpper(),
+            _ => $"{parts[0][0]}{parts[^1][0]}".ToUpper()
+        };
+    }
+
+    private static readonly string[] Palette =
+    {
+        "#0E7C7B", "#17BEBB", "#2E86AB", "#5B5F97", "#9B5DE5", "#F15BB5", "#EE6C4D", "#3D5A80"
+    };
+
+    private static string ColorFor(string name)
+    {
+        var hash = name.Aggregate(0, (acc, ch) => acc + ch);
+        return Palette[Math.Abs(hash) % Palette.Length];
+    }
+}
